@@ -55,7 +55,7 @@ var APP = (function () {
     ];
     return c;
   }
-  function newProject() { var c = defaultCut(1, 1); return { v: 1, cuts: [c], active: c.id, lenses: [], bodies: [], shots: [], logs: [] }; }
+  function newProject() { var p = { id: uid('p'), name: '내 프로젝트', updated: now(), scenes: {}, starter: true }, c = defaultCut(1, 1); c.pid = p.id; c.pristine = true; return { v: 1, projects: [p], curPid: p.id, cuts: [c], active: c.id, lenses: [], bodies: [], shots: [], logs: [] }; }
 
   // ---------- 로컬 저장 ----------
   var LS = 'lpz.proj.v1';
@@ -104,23 +104,26 @@ var APP = (function () {
   }
   function mergeDoc(id, data) {
     if (id === 'meta') {
-      if ((data.updated || 0) > (proj.metaUpdated || 0)) { proj.lenses = data.lenses || []; proj.bodies = data.bodies || []; proj.metaUpdated = data.updated; }
+      if ((data.updated || 0) > (proj.metaUpdated || 0)) { proj.lenses = data.lenses || []; proj.bodies = data.bodies || []; mergeProjects(data.projects || []); proj.metaUpdated = data.updated; }
       return;
     }
     if (id.indexOf('cut_') !== 0 || !data.cut) return;
     var rc = data.cut, i = proj.cuts.findIndex(function (c) { return c.id === rc.id; });
+    if (!rc.pid) rc.pid = (i >= 0 && proj.cuts[i].pid) || defaultPid();
     if (i < 0) { proj.cuts.push(rc); return true; }
     if ((rc.updated || 0) > (proj.cuts[i].updated || 0)) { proj.cuts[i] = rc; return true; }
   }
+  function mergeProjects(list) { list.forEach(function (p) { var q = projOf(p.id); if (!q) proj.projects.push(p); else if ((p.updated || 0) > (q.updated || 0)) proj.projects[proj.projects.indexOf(q)] = p; }); }
   function mergeItem(list, it) {
     var arr = proj[list], i = arr.findIndex(function (x) { return x.id === it.id; });
     if (i < 0) arr.push(it); else if ((it.updated || 0) > (arr[i].updated || 0)) arr[i] = it;
   }
   function afterMerge() {
     var ac = proj.cuts.filter(function (c) { return c.id === proj.active && !c.deleted; })[0] || liveCuts()[0];
-    if (!ac) { var c = defaultCut(1, 1); proj.cuts.push(c); ac = c; }
+    if (!ac) ac = proj.cuts.filter(function (c) { return !c.deleted; }).sort(function (a, b) { return (b.updated || 0) - (a.updated || 0); })[0];
+    if (!ac) { var c = defaultCut(1, 1); c.pid = defaultPid(); proj.cuts.push(c); ac = c; }
     if (ac !== cut) { proj.active = ac.id; cut = ac; undoS = []; redoS = []; }
-    saveLocal(); recompute(true); refreshHeader();
+    proj.curPid = cut.pid; saveLocal(); recompute(true); refreshHeader();
   }
   function subscribe() {
     try {
@@ -147,7 +150,7 @@ var APP = (function () {
         .finally(function () { CL.busy[path] = false; if (CL.q[path]) { clearTimeout(queue.t); queue.t = setTimeout(flush, 400); } });
     });
   }
-  function queueMeta() { proj.metaUpdated = proj.metaUpdated || now(); queue(CL.base + '/meta', { lenses: proj.lenses, bodies: proj.bodies, updated: proj.metaUpdated }); }
+  function queueMeta() { proj.metaUpdated = proj.metaUpdated || now(); queue(CL.base + '/meta', { lenses: proj.lenses, bodies: proj.bodies, projects: proj.projects, updated: proj.metaUpdated }); }
   function pushItem(list, it) {
     if (!CL.db) return;
     var doc = clone(it);
@@ -176,7 +179,7 @@ var APP = (function () {
   function applySnap(s) { var d = JSON.parse(s); cut.room = d.room; cut.objects = d.objects; cut.activeCam = d.activeCam; cut.north = d.north; }
   function undo() { if (!undoS.length) return; redoS.push(snapCut()); applySnap(undoS.pop()); touched(); renderPanel(); }
   function redo() { if (!redoS.length) return; undoS.push(snapCut()); applySnap(redoS.pop()); touched(); renderPanel(); }
-  function touched() { cut.updated = now(); reaimAll(); applyRigs(); saveLocal(); queue(cutDoc(cut), { cut: cut }); recompute(true); }
+  function touched() { delete cut.pristine; cut.updated = now(); reaimAll(); applyRigs(); saveLocal(); queue(cutDoc(cut), { cut: cut }); recompute(true); }
 
   var raf3 = 0, need3 = false;
   function recompute(full) {
@@ -186,9 +189,9 @@ var APP = (function () {
     if (need3 && ui.view === 'cam' && !raf3) raf3 = requestAnimationFrame(function () { raf3 = 0; if (need3 && ui.view === 'cam') { need3 = false; E3.build(cut, sol); } });
     updateCamBar(); updateReadouts();
   }
-  function liveCuts() { return proj.cuts.filter(function (c) { return !c.deleted; }).sort(function (a, b) { return a.scene - b.scene || a.cut - b.cut || String(a.ver).localeCompare(String(b.ver)); }); }
-  function setCut(c) { cut = c; proj.active = c.id; selId = null; undoS = []; redoS = []; saveLocal(); recompute(true); refreshHeader(); renderPanel(); PL.refit(); }
-  function refreshHeader() { $('cutBtn').innerHTML = '<b>' + esc(cut.scene) + '씬 ' + esc(cut.cut) + '컷</b>' + (cut.ver ? '<i>' + esc(cut.ver) + '</i>' : ''); }
+  function liveCuts() { var p = curProj(); return p ? cutsOf(p.id) : []; }
+  function setCut(c) { cut = c; proj.active = c.id; proj.curPid = c.pid; selId = null; undoS = []; redoS = []; saveLocal(); recompute(true); refreshHeader(); renderPanel(); PL.refit(); }
+  function refreshHeader() { var p = projOf(cut.pid); $('cutBtn').innerHTML = (p ? '<small class="pn">' + esc(p.name) + '</small>' : '') + '<b>' + esc(cut.scene) + '씬 ' + esc(cut.cut) + '컷</b>' + (cut.ver ? '<i>' + esc(cut.ver) + '</i>' : ''); }
 
   // ---------- 오브젝트 조작 ----------
   function find(id) { for (var i = 0; i < cut.objects.length; i++) if (cut.objects[i].id === id) return cut.objects[i]; return null; }
@@ -558,7 +561,7 @@ var APP = (function () {
   }
   var liveT = 0;
   function touchedLive(live) {
-    cut.updated = now();
+    delete cut.pristine; cut.updated = now();
     reaimAll(); applyRigs();
     var so = selId && find(selId); if (so && (so.aim || so.rig)) ['pan', 'tilt', 'x', 'y', 'z'].forEach(function (k) { if (so[k] != null) syncPanelField(k, so[k]); });
     recompute(true);
@@ -756,7 +759,8 @@ var APP = (function () {
   }
   function shotInfo(s) { var i = s.info; return i.focal + 'mm (' + i.eq.replace('풀프레임 환산 약 ', 'FF ') + ') · F' + i.f + ' · ISO ' + i.iso + ' · ND ' + i.nd + ' · ' + i.angle + '° · ' + i.wb + 'K · 높이 ' + i.h + 'cm'; }
   function openBoard() {
-    var list = proj.shots.filter(function (s) { return !s.deleted; }).sort(function (a, b) { return a.scene - b.scene || a.cut - b.cut || a.t - b.t; });
+    var inP = {}; liveCuts().forEach(function (c) { inP[c.id] = 1; });
+    var list = proj.shots.filter(function (s) { return !s.deleted && inP[s.cutId]; }).sort(function (a, b) { return a.scene - b.scene || a.cut - b.cut || a.t - b.t; });
     var groups = {}; list.forEach(function (s) { var k = s.scene + '씬 ' + s.cut + '컷'; (groups[k] = groups[k] || []).push(s); });
     var h = '<div class="mbar"><button type="button" class="btn" data-m="pdf"' + (list.length ? '' : ' disabled') + '>PDF로 내보내기</button><span class="muted">' + list.length + '장 · 3D 카메라 화면의 셔터 버튼으로 추가</span></div>';
     if (!list.length) h += '<p class="empty">아직 콘티가 없어요. 3D 카메라 화면에서 구도를 잡고 <b>콘티 촬영</b>을 누르세요.</p>';
@@ -766,7 +770,7 @@ var APP = (function () {
           '<textarea data-memo="' + s.id + '" rows="2" placeholder="메모 (대사, 동작, 사운드…)">' + esc(s.memo || '') + '</textarea><button type="button" class="btn sm warn" data-delshot="' + s.id + '">삭제</button></figcaption></figure>';
       }).join('') + '</div>';
     });
-    modal('콘티', h, function (body) {
+    modal('콘티 · ' + (curProj() ? curProj().name : ''), h, function (body) {
       body.addEventListener('input', function (e) { var id = e.target.dataset.memo; if (!id) return; var s = proj.shots.filter(function (x) { return x.id === id; })[0]; s.memo = e.target.value; s.updated = now(); saveLocal(); pushItem('shots', s); });
       body.addEventListener('click', function (e) {
         var b = e.target.closest('button'); if (!b) return;
@@ -848,40 +852,197 @@ var APP = (function () {
   function toJpeg(src, maxW) { return loadImage(src).then(function (im) { if (!im) return src; var k = Math.min(1, maxW / im.width), c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); var g = c.getContext('2d'); g.fillStyle = '#0d0e10'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.82); }); }
   function fileToJpeg(file, maxW) { return new Promise(function (res) { var r = new FileReader(); r.onload = function () { toJpeg(r.result, maxW).then(res); }; r.onerror = function () { res(null); }; r.readAsDataURL(file); }); }
 
-  // ---------- 씬/컷 ----------
-  function openCuts() {
-    var list = liveCuts();
-    var h = '<div class="logform cutform"><label class="f"><span class="lb">씬</span><span class="ctl"><input id="nScene" type="number" inputmode="numeric" min="1" value="' + cut.scene + '"><i>씬</i></span></label>' +
-      '<label class="f"><span class="lb">컷</span><span class="ctl"><input id="nCut" type="number" inputmode="numeric" min="1" value="' + (cut.cut + 1) + '"><i>컷</i></span></label>' +
-      '<label class="f"><span class="lb">버전</span><span class="ctl"><input id="nVer" type="text" value="A" maxlength="6"></span></label>' +
-      '<label class="f tg"><span class="lb">지금 세팅 복사</span><span class="ctl"><input id="nCopy" type="checkbox" role="switch" checked><b class="sw"></b></span></label>' +
-      '<button type="button" class="btn primary" data-m="add">새 컷 만들기</button></div>' +
-      '<ul class="cuts">' + list.map(function (c) {
-        return '<li class="' + (c.id === cut.id ? 'cur' : '') + '"><button type="button" class="row" data-open="' + c.id + '"><b>' + esc(cutTitle(c)) + '</b><small>' + c.objects.length + '개 오브젝트 · ' + esc(fmtTime(c.updated)) + '</small></button>' +
-          '<span class="ed"><input type="number" aria-label="씬 번호" data-rs="' + c.id + '" value="' + c.scene + '"><input type="number" aria-label="컷 번호" data-rc="' + c.id + '" value="' + c.cut + '"><input type="text" aria-label="버전" data-rv="' + c.id + '" value="' + esc(c.ver || '') + '"><button type="button" class="btn sm warn" data-delcut="' + c.id + '"' + (list.length < 2 ? ' disabled' : '') + '>삭제</button></span></li>';
+  // ---------- 프로젝트 → 씬 → 컷 (홈 화면) ----------
+  var home = { pid: null, scene: null, edit: false };
+  function liveProjects() { return (proj.projects || []).filter(function (p) { return !p.deleted; }).sort(function (a, b) { return (b.updated || 0) - (a.updated || 0); }); }
+  function projOf(id) { return (proj.projects || []).filter(function (p) { return p.id === id; })[0]; }
+  function curProj() { var p = projOf(proj.curPid); return p && !p.deleted ? p : liveProjects()[0]; }
+  function sortCuts(a, b) { return a.scene - b.scene || a.cut - b.cut || String(a.ver).localeCompare(String(b.ver)); }
+  function cutsOf(pid, scene) { return proj.cuts.filter(function (c) { return !c.deleted && c.pid === pid && (scene == null || c.scene === scene); }).sort(sortCuts); }
+  function sceneName(pid, n) { var p = projOf(pid); return (p && p.scenes && p.scenes[n]) || ''; }
+  function scenesOf(pid) {
+    var m = {}; cutsOf(pid).forEach(function (c) { (m[c.scene] = m[c.scene] || []).push(c); });
+    return Object.keys(m).map(Number).sort(function (a, b) { return a - b; }).map(function (n) { return { n: n, cuts: m[n], name: sceneName(pid, n) }; });
+  }
+  function mkProject(name) {
+    var p = { id: uid('p'), name: name || '새 프로젝트', updated: now(), scenes: {} };
+    proj.projects = proj.projects || []; proj.projects.push(p); touchProj(p); return p;
+  }
+  function touchProj(p) { if (!p) return; p.updated = now(); proj.metaUpdated = now(); saveLocal(); queueMeta(); }
+  function defaultPid() { var p = liveProjects()[0] || mkProject('내 프로젝트'); return p.id; }
+  function lastShotOf(c) { var s = proj.shots.filter(function (x) { return x.cutId === c.id && !x.deleted; }).sort(function (a, b) { return b.t - a.t; })[0]; return s ? imgSrc(s.img) : ''; }
+  function newCutIn(pid, scene, cn, copyFrom) {
+    var c = copyFrom ? clone(copyFrom) : defaultCut(scene, cn);
+    c.id = uid('c'); c.pid = pid; c.scene = scene; c.cut = cn; c.ver = copyFrom ? 'A' : (c.ver || 'A'); c.updated = now(); c.deleted = false;
+    proj.cuts.push(c); saveLocal(); queue(cutDoc(c), { cut: c }); touchProj(projOf(pid)); return c;
+  }
+  function openCutFromHome(c) { setCut(c); hideHome(); }
+  function showHome(level) {
+    var p = curProj();
+    if (level === 'cuts' && p) { home.pid = p.id; home.scene = cut.scene; }
+    else if (level === 'scenes' && p) { home.pid = p.id; home.scene = null; }
+    else { home.pid = null; home.scene = null; }
+    home.edit = false; $('home').hidden = false; renderHome();
+  }
+  function hideHome() { $('home').hidden = true; if (ui.view === 'cam') { E3.resize(); recompute(true); } else { PL.size(); PL.draw(); } }
+  function where(c) { var p = projOf(c.pid); return (p ? p.name + ' · ' : '') + cutTitle(c); }
+  function renderHome() {
+    var p = home.pid && projOf(home.pid), h = '', ed = home.edit;
+    if (p && p.deleted) { home.pid = null; p = null; }
+    var editBtn = '<button type="button" class="btn sm" data-h="edit">' + (ed ? '완료' : '편집') + '</button>';
+    if (!p) {
+      var ps = liveProjects();
+      h += '<div class="hhead"><h2>프로젝트</h2>' + (ps.length ? editBtn : '') + '</div>';
+      if (cut && !cut.deleted && !ed) h += '<button type="button" class="hcard hresume" data-open="' + cut.id + '"><span class="t"><small>이어서 편집</small><b>' + esc(where(cut)) + '</b></span><span class="chev">›</span></button>';
+      h += '<form class="hnew" data-form="proj"><input id="hName" type="text" maxlength="40" placeholder="새 프로젝트 이름 (예: 얼간이)" autocomplete="off"><button type="submit" class="btn primary">만들기</button></form>';
+      h += '<ul class="hl">' + ps.map(function (q) {
+        var sc = scenesOf(q.id), nc = cutsOf(q.id).length;
+        if (ed) return '<li><div class="hed"><input class="nm" type="text" maxlength="40" aria-label="프로젝트 이름" data-pname="' + q.id + '" value="' + esc(q.name) + '"><button type="button" class="btn sm warn" data-pdel="' + q.id + '">삭제</button></div></li>';
+        return '<li><button type="button" class="hcard' + (q.id === (cut && cut.pid) ? ' cur' : '') + '" data-p="' + q.id + '"><span class="t"><b>' + esc(q.name) + '</b><small>씬 ' + sc.length + '개 · 컷 ' + nc + '개 · ' + esc(fmtTime(q.updated || now())) + '</small></span><span class="chev">›</span></button></li>';
       }).join('') + '</ul>';
-    modal('씬 / 컷', h, function (body) {
+      if (!ps.length) h += '<p class="empty">프로젝트를 만들면 그 안에 씬과 컷을 나눠 저장할 수 있어요.</p>';
+    } else if (home.scene == null) {
+      var scs = scenesOf(p.id), next = scs.length ? scs[scs.length - 1].n + 1 : 1;
+      h += '<button type="button" class="hback" data-h="back">‹ 프로젝트</button><div class="hhead"><h2>' + esc(p.name) + '</h2>' + (scs.length ? editBtn : '') + '</div>';
+      h += '<form class="hnew" data-form="scene"><input id="hSceneNo" class="no" type="number" inputmode="numeric" min="1" value="' + next + '" aria-label="씬 번호"><input id="hSceneName" type="text" maxlength="40" placeholder="씬 이름 (선택, 예: 옥상 낮)" autocomplete="off"><button type="submit" class="btn primary">씬 추가</button></form>';
+      h += '<ul class="hl">' + scs.map(function (s) {
+        if (ed) return '<li><div class="hed"><span class="num">' + s.n + '</span><input class="nm" type="text" maxlength="40" placeholder="씬 이름" aria-label="' + s.n + '씬 이름" data-sname="' + s.n + '" value="' + esc(s.name) + '"><button type="button" class="btn sm warn" data-sdel="' + s.n + '">씬 삭제</button></div></li>';
+        var last = s.cuts.reduce(function (a, c) { return Math.max(a, c.updated || 0); }, 0);
+        return '<li><button type="button" class="hcard' + (cut && cut.pid === p.id && cut.scene === s.n ? ' cur' : '') + '" data-s="' + s.n + '"><span class="num">' + s.n + '</span><span class="t"><b>' + s.n + '씬' + (s.name ? ' · ' + esc(s.name) : '') + '</b><small>컷 ' + s.cuts.length + '개 · ' + esc(fmtTime(last || now())) + '</small></span><span class="chev">›</span></button></li>';
+      }).join('') + '</ul>';
+      if (!scs.length) h += '<p class="empty">아직 씬이 없어요. 위에서 씬을 추가하세요.</p>';
+    } else {
+      var cs = cutsOf(p.id, home.scene), nm = sceneName(p.id, home.scene);
+      if (!cs.length) { home.scene = null; renderHome(); return; }
+      h += '<button type="button" class="hback" data-h="back">‹ ' + esc(p.name) + '</button><div class="hhead"><h2>' + home.scene + '씬' + (nm ? ' · ' + esc(nm) : '') + '</h2>' + editBtn + '</div>';
+      h += '<div class="hnew"><button type="button" class="btn primary" data-h="newcut">새 컷</button><label class="hcheck"><input id="hCopy" type="checkbox" checked> 마지막 컷 세팅 복사</label></div>';
+      h += '<ul class="hl">' + cs.map(function (c) {
+        if (ed) return '<li><div class="hed"><input class="no" type="number" inputmode="numeric" min="1" aria-label="컷 번호" data-rc="' + c.id + '" value="' + c.cut + '"><span class="muted">컷</span><input class="no" type="text" maxlength="6" aria-label="버전" data-rv="' + c.id + '" value="' + esc(c.ver || '') + '"><button type="button" class="btn sm" data-move="' + c.id + '">다른 위치로…</button><button type="button" class="btn sm warn" data-cdel="' + c.id + '">삭제</button></div></li>';
+        var im = lastShotOf(c);
+        return '<li><button type="button" class="hcard' + (c.id === cut.id ? ' cur' : '') + '" data-open="' + c.id + '">' + (im ? '<img alt="" src="' + esc(im) + '">' : '<span class="num">' + c.cut + '</span>') + '<span class="t"><b>' + c.cut + '컷' + (c.ver ? ' ' + esc(c.ver) : '') + '</b><small>오브젝트 ' + c.objects.length + '개 · ' + esc(fmtTime(c.updated)) + '</small></span><span class="chev">›</span></button></li>';
+      }).join('') + '</ul>';
+    }
+    var body = $('hBody'); body.innerHTML = h;
+    $('hClose').hidden = !(cut && !cut.deleted);
+  }
+  function bindHome() {
+    var body = $('hBody');
+    $('hClose').addEventListener('click', hideHome);
+    body.addEventListener('submit', function (e) {
+      e.preventDefault(); var f = e.target.dataset.form;
+      if (f === 'proj') {
+        var nm = $('hName').value.trim(); if (!nm) { toast('프로젝트 이름을 적어주세요'); return; }
+        var p = mkProject(nm); newCutIn(p.id, 1, 1); home.pid = p.id; home.scene = null; renderHome(); toast(nm + ' 만들었어요');
+      }
+      if (f === 'scene') {
+        var n = Math.max(1, parseInt($('hSceneNo').value, 10) || 1), sn = $('hSceneName').value.trim(), q = projOf(home.pid);
+        if (cutsOf(q.id, n).length) { toast(n + '씬은 이미 있어요'); return; }
+        q.scenes = q.scenes || {}; if (sn) q.scenes[n] = sn;
+        newCutIn(q.id, n, 1); touchProj(q); home.scene = n; renderHome();
+      }
+    });
+    body.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.h === 'edit') { home.edit = !home.edit; renderHome(); return; }
+      if (b.dataset.h === 'back') { if (home.scene != null) home.scene = null; else home.pid = null; home.edit = false; renderHome(); return; }
+      if (b.dataset.p) { home.pid = b.dataset.p; home.scene = null; home.edit = false; renderHome(); return; }
+      if (b.dataset.s) { home.scene = +b.dataset.s; home.edit = false; renderHome(); return; }
+      if (b.dataset.open) { var c = proj.cuts.filter(function (x) { return x.id === b.dataset.open; })[0]; if (c) openCutFromHome(c); return; }
+      if (b.dataset.h === 'newcut') {
+        var cs = cutsOf(home.pid, home.scene), last = cs[cs.length - 1], cn = cs.reduce(function (a, c) { return Math.max(a, c.cut); }, 0) + 1;
+        var c2 = newCutIn(home.pid, home.scene, cn, $('hCopy').checked ? last : null); openCutFromHome(c2); toast(where(c2) + ' 만들었어요'); return;
+      }
+      if (b.dataset.move) { var cm = proj.cuts.filter(function (x) { return x.id === b.dataset.move; })[0]; openSaveTo(cm); return; }
+      // 삭제는 두 번 눌러 확인
+      if (b.dataset.pdel || b.dataset.sdel || b.dataset.cdel) {
+        if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = '정말 삭제'; return; }
+        var gone = [];
+        if (b.dataset.pdel) { var q = projOf(b.dataset.pdel); q.deleted = true; touchProj(q); gone = cutsOf(q.id); }
+        if (b.dataset.sdel) gone = cutsOf(home.pid, +b.dataset.sdel);
+        if (b.dataset.cdel) gone = proj.cuts.filter(function (x) { return x.id === b.dataset.cdel; });
+        gone.forEach(function (c) { c.deleted = true; c.updated = now(); queue(cutDoc(c), { cut: c }); });
+        if (cut.deleted) { var nx = liveCuts()[0] || proj.cuts.filter(function (c) { return !c.deleted; }).sort(function (a, b2) { return (b2.updated || 0) - (a.updated || 0); })[0]; if (!nx) nx = newCutIn(defaultPid(), 1, 1); setCut(nx); }
+        saveLocal(); touchProj(projOf(home.pid)); renderHome();
+      }
+    });
+    body.addEventListener('change', function (e) {
+      var t = e.target;
+      if (t.dataset.pname) { var q = projOf(t.dataset.pname), v = t.value.trim(); if (v) { q.name = v; touchProj(q); refreshHeader(); } return; }
+      if (t.dataset.sname) { var q2 = projOf(home.pid); q2.scenes = q2.scenes || {}; q2.scenes[t.dataset.sname] = t.value.trim(); touchProj(q2); return; }
+      var id = t.dataset.rc || t.dataset.rv; if (!id) return;
+      var c = proj.cuts.filter(function (x) { return x.id === id; })[0];
+      if (t.dataset.rc) c.cut = Math.max(1, parseInt(t.value, 10) || 1); if (t.dataset.rv) c.ver = t.value.trim();
+      c.updated = now(); saveLocal(); queue(cutDoc(c), { cut: c }); syncShots(c); refreshHeader();
+    });
+  }
+  function syncShots(c) { proj.shots.forEach(function (s) { if (s.cutId === c.id) { s.scene = c.scene; s.cut = c.cut; s.ver = c.ver; s.updated = now(); pushItem('shots', s); } }); saveLocal(); }
+  // 지금 컷을 어느 프로젝트·씬·컷에 둘지 정하기 (복사본 저장 / 옮기기)
+  function openSaveTo(c) {
+    var ps = liveProjects();
+    var h = '<div class="logform"><p class="hint">지금: <b>' + esc(where(c)) + '</b></p>' +
+      '<label class="f"><span class="lb">프로젝트</span><span class="ctl"><select id="stP">' + ps.map(function (p) { return '<option value="' + p.id + '"' + (p.id === c.pid ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '<option value="__new">+ 새 프로젝트</option></select></span></label>' +
+      '<label class="f" id="stNewW" hidden><span class="lb">새 프로젝트 이름</span><span class="ctl"><input id="stNew" type="text" maxlength="40" placeholder="예: 얼간이"></span></label>' +
+      '<label class="f"><span class="lb">씬</span><span class="ctl"><input id="stS" type="number" inputmode="numeric" min="1" value="' + c.scene + '"><i>씬</i></span></label>' +
+      '<label class="f"><span class="lb">씬 이름 (선택)</span><span class="ctl"><input id="stSN" type="text" maxlength="40" value="' + esc(sceneName(c.pid, c.scene)) + '"></span></label>' +
+      '<label class="f"><span class="lb">컷</span><span class="ctl"><input id="stC" type="number" inputmode="numeric" min="1" value="' + c.cut + '"><i>컷</i></span></label>' +
+      '<label class="f"><span class="lb">버전</span><span class="ctl"><input id="stV" type="text" maxlength="6" value="' + esc(c.ver || '') + '"></span></label>' +
+      '<div class="stbtns"><button type="button" class="btn primary" data-st="copy">복사본으로 저장</button><button type="button" class="btn" data-st="move">이 위치로 옮기기</button></div>' +
+      '<p class="hint">복사본: 지금 컷은 그대로 두고 새 위치에 같은 세팅을 하나 더 만들어 열어요. 옮기기: 지금 컷(콘티·기록 포함)의 위치를 바꿔요.</p></div>';
+    modal('저장 위치', h, function (body) {
+      $('stP').addEventListener('change', function () { $('stNewW').hidden = this.value !== '__new'; if (this.value !== '__new') $('stSN').value = sceneName(this.value, parseInt($('stS').value, 10)); });
+      $('stS').addEventListener('change', function () { var pid = $('stP').value; if (pid !== '__new') $('stSN').value = sceneName(pid, parseInt(this.value, 10)); });
       body.addEventListener('click', function (e) {
-        var b = e.target.closest('button'); if (!b) return;
-        if (b.dataset.m === 'add') {
-          var sc = Math.max(1, parseInt($('nScene').value, 10) || 1), cn = Math.max(1, parseInt($('nCut').value, 10) || 1), v = $('nVer').value.trim();
-          var c = $('nCopy').checked ? clone(cut) : defaultCut(sc, cn); c.id = uid('c'); c.scene = sc; c.cut = cn; c.ver = v; c.updated = now(); c.deleted = false;
-          proj.cuts.push(c); queue(cutDoc(c), { cut: c }); setCut(c); closeModal(); toast(cutTitle(c) + ' 만들었어요');
-        }
-        if (b.dataset.open) { var c2 = proj.cuts.filter(function (x) { return x.id === b.dataset.open; })[0]; setCut(c2); closeModal(); }
-        if (b.dataset.delcut) {
-          if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = '정말 삭제'; return; }
-          var c3 = proj.cuts.filter(function (x) { return x.id === b.dataset.delcut; })[0]; c3.deleted = true; c3.updated = now(); queue(cutDoc(c3), { cut: c3 });
-          if (c3 === cut) setCut(liveCuts()[0]); saveLocal(); openCuts();
-        }
-      });
-      body.addEventListener('change', function (e) {
-        var t = e.target, id = t.dataset.rs || t.dataset.rc || t.dataset.rv; if (!id) return;
-        var c = proj.cuts.filter(function (x) { return x.id === id; })[0];
-        if (t.dataset.rs) c.scene = Math.max(1, parseInt(t.value, 10) || 1); if (t.dataset.rc) c.cut = Math.max(1, parseInt(t.value, 10) || 1); if (t.dataset.rv != null && t.dataset.rv) c.ver = t.value.trim();
-        c.updated = now(); saveLocal(); queue(cutDoc(c), { cut: c }); refreshHeader();
+        var b = e.target.closest('button'); if (!b || !b.dataset.st) return;
+        var pid = $('stP').value, sc = Math.max(1, parseInt($('stS').value, 10) || 1), cn = Math.max(1, parseInt($('stC').value, 10) || 1), v = $('stV').value.trim(), sn = $('stSN').value.trim();
+        if (pid === '__new') { var nm = $('stNew').value.trim(); if (!nm) { toast('새 프로젝트 이름을 적어주세요'); return; } }
+        else if (proj.cuts.some(function (x) { return !x.deleted && x !== c && x.pid === pid && x.scene === sc && x.cut === cn && (x.ver || '') === v; })) { toast('그 위치에 같은 컷이 이미 있어요. 버전을 바꿔 주세요'); return; }
+        if (pid === '__new') pid = mkProject(nm).id;
+        var p = projOf(pid); p.scenes = p.scenes || {}; if (sn) p.scenes[sc] = sn;
+        var target;
+        if (b.dataset.st === 'copy') { target = clone(c); target.id = uid('c'); proj.cuts.push(target); }
+        else target = c;
+        target.pid = pid; target.scene = sc; target.cut = cn; target.ver = v; target.updated = now(); target.deleted = false;
+        if (target === c) syncShots(c);
+        saveLocal(); queue(cutDoc(target), { cut: target }); touchProj(p);
+        setCut(target); closeModal(); if (!$('home').hidden) { home.pid = pid; home.scene = sc; renderHome(); }
+        toast(where(target) + (b.dataset.st === 'copy' ? '에 복사본을 저장했어요' : '로 옮겼어요'));
       });
     });
+  }
+  // 파일로 내보내기 / 불러오기 (다른 기기·맥과 주고받기)
+  function exportData(pid) {
+    var cuts = proj.cuts.filter(function (c) { return !c.deleted && (!pid || c.pid === pid); }), ids = {};
+    cuts.forEach(function (c) { ids[c.id] = 1; });
+    var shots = proj.shots.filter(function (s) { return !s.deleted && ids[s.cutId]; }), logs = proj.logs.filter(function (l) { return !l.deleted && ids[l.cutId]; }), imgs = {};
+    function addImg(r) { if (!r) return; var d = lsGet(imgKey(r.id)); if (d) imgs[r.id] = d; }
+    shots.forEach(function (s) { addImg(s.img); }); logs.forEach(function (l) { addImg(l.thumb); (l.photos || []).forEach(addImg); });
+    return { app: 'Lighting Studio', v: 2, exported: now(), projects: liveProjects().filter(function (p) { return !pid || p.id === pid; }), cuts: cuts, shots: shots, logs: logs, lenses: proj.lenses, bodies: proj.bodies, imgs: imgs };
+  }
+  function importData(d, fname) {
+    if (!d || !Array.isArray(d.cuts)) { toast('Lighting Studio 프로젝트 파일이 아니에요'); return; }
+    var added = 0, fb = null;
+    mergeProjects(d.projects || []);
+    d.cuts.forEach(function (c) {
+      var ex = proj.cuts.filter(function (x) { return x.id === c.id; })[0];
+      if (!c.pid || !projOf(c.pid)) { if (ex) c.pid = ex.pid; else { if (!fb) fb = mkProject(String(fname || '불러온 프로젝트').replace(/\.json$/i, '')); c.pid = fb.id; } }
+      if (mergeDoc('cut_' + c.id, { cut: c })) { added++; queue(cutDoc(c), { cut: c }); }
+    });
+    (d.shots || []).forEach(function (s) { mergeItem('shots', s); pushItem('shots', s); });
+    (d.logs || []).forEach(function (l) { mergeItem('logs', l); pushItem('logs', l); });
+    Object.keys(d.imgs || {}).forEach(function (k) { if (!lsGet(imgKey(k))) lsSet(imgKey(k), d.imgs[k]); });
+    (d.lenses || []).forEach(function (l) { if (!proj.lenses.some(function (x) { return x.id === l.id; })) proj.lenses.push(l); });
+    (d.bodies || []).forEach(function (l) { if (!proj.bodies.some(function (x) { return x.id === l.id; })) proj.bodies.push(l); });
+    // 처음 열 때 자동으로 생긴 빈 '내 프로젝트'는 손대지 않았으면 정리
+    var imported = (d.projects || []).map(function (p) { return p.id; }).concat(fb ? [fb.id] : []);
+    proj.projects.forEach(function (p) {
+      if (!p.starter || p.deleted || imported.indexOf(p.id) >= 0) return;
+      var cs = proj.cuts.filter(function (c) { return c.pid === p.id && !c.deleted; });
+      if (cs.every(function (c) { return c.pristine; })) { p.deleted = true; cs.forEach(function (c) { c.deleted = true; c.updated = now(); }); }
+    });
+    if (cut.deleted) { var first = proj.cuts.filter(function (c) { return !c.deleted && imported.indexOf(c.pid) >= 0; }).sort(sortCuts)[0]; if (first) { proj.active = first.id; proj.curPid = first.pid; } }
+    proj.metaUpdated = now(); queueMeta(); afterMerge();
+    if (!$('home').hidden) renderHome();
+    toast('불러왔어요 · 새로 바뀐 컷 ' + added + '개');
   }
 
   // ---------- 렌즈 / 메뉴 ----------
@@ -918,8 +1079,11 @@ var APP = (function () {
   function openMenu() {
     var h = '<div class="menu">' +
       '<button type="button" class="row" data-m="png"><b>도면 이미지 저장</b><small>지금 2D 도면을 PNG로 (스태프 공유용)</small></button>' +
-      '<button type="button" class="row" data-m="json"><b>프로젝트 파일 내보내기</b><small>모든 씬/컷과 렌즈 설정 (.json)</small></button>' +
-      '<label class="row file"><b>프로젝트 파일 불러오기</b><small>내보낸 .json 파일을 열어 합치기</small><input id="impFile" type="file" accept="application/json,.json"></label>' +
+      '<button type="button" class="row" data-m="home"><b>프로젝트 · 씬 목록</b><small>다른 프로젝트나 씬으로 이동</small></button>' +
+      '<button type="button" class="row" data-m="saveto"><b>저장 위치 바꾸기 / 복사본 저장</b><small>지금 컷(' + esc(where(cut)) + ')을 다른 프로젝트·씬·컷으로</small></button>' +
+      '<button type="button" class="row" data-m="json"><b>이 프로젝트 파일로 내보내기</b><small>' + esc(curProj() ? curProj().name : '') + '의 모든 씬/컷·콘티·기록 (.json) · 다른 기기로 옮길 때</small></button>' +
+      '<button type="button" class="row" data-m="jsonall"><b>전체 내보내기</b><small>모든 프로젝트 (.json) · 백업용</small></button>' +
+      '<label class="row file"><b>파일 불러오기</b><small>내보낸 .json을 열어 합치기 (같은 컷은 더 최근 것으로)</small><input id="impFile" type="file" accept="application/json,.json"></label>' +
       '<button type="button" class="row" data-m="lens"><b>렌즈 · 바디 관리</b><small>렌즈를 언제든 추가</small></button>' +
       '<div class="row static"><b>저장 상태</b><small>' + esc($('sync').textContent) + '. 맥과 아이폰에서 같은 계정으로 열면 이어서 편집할 수 있어요. 오프라인일 때도 이 기기에 먼저 저장돼요.</small></div>' +
       '<div class="row static"><b>수치 안내</b><small>시제품이라 장비 광량·빔각·액세서리 배수는 추정값이에요. 계산 결과 옆 <em class="est">추정</em> 표시는 근사 계산이라는 뜻이에요.</small></div>' +
@@ -929,12 +1093,15 @@ var APP = (function () {
       body.addEventListener('click', async function (e) {
         var b = e.target.closest('button'); if (!b) return;
         if (b.dataset.m === 'png') { if (ui.view !== 'plan') setView('plan'); PL.draw(); var d = PL.png(); await download(cutTitle(cut) + ' 도면.png', dataURLBlob(d)); }
-        if (b.dataset.m === 'json') { var out = clone(proj); await download('Lighting Studio ' + todayStr() + '.json', JSON.stringify(out)); }
+        if (b.dataset.m === 'json') { var cp = curProj(); await download((cp ? cp.name : 'Lighting Studio') + ' ' + todayStr() + '.json', JSON.stringify(exportData(cp && cp.id))); }
+        if (b.dataset.m === 'jsonall') await download('Lighting Studio 전체 ' + todayStr() + '.json', JSON.stringify(exportData(null)));
+        if (b.dataset.m === 'home') { closeModal(); showHome('scenes'); }
+        if (b.dataset.m === 'saveto') openSaveTo(cut);
         if (b.dataset.m === 'lens') openLenses();
       });
       $('impFile').addEventListener('change', function () {
         var f = this.files[0]; if (!f) return; var r = new FileReader();
-        r.onload = function () { try { var d = JSON.parse(r.result); (d.cuts || []).forEach(function (c) { mergeDoc('cut_' + c.id, { cut: c }); queue(CL.base ? CL.base + '/cut_' + c.id : '', { cut: c }); }); (d.lenses || []).forEach(function (l) { if (!proj.lenses.some(function (x) { return x.id === l.id; })) proj.lenses.push(l); }); (d.shots || []).forEach(function (s) { mergeItem('shots', s); }); (d.logs || []).forEach(function (s) { mergeItem('logs', s); }); proj.metaUpdated = now(); queueMeta(); saveLocal(); afterMerge(); toast('불러왔어요'); closeModal(); } catch (e) { toast('파일을 읽지 못했어요'); } };
+        r.onload = function () { var d; try { d = JSON.parse(r.result); } catch (e) { toast('파일을 읽지 못했어요'); return; } closeModal(); importData(d, f.name); };
         r.readAsText(f);
       });
     });
@@ -954,7 +1121,13 @@ var APP = (function () {
     if (!proj || !proj.cuts || !proj.cuts.length) proj = newProject();
     ['lenses', 'bodies', 'shots', 'logs'].forEach(function (k) { proj[k] = proj[k] || []; });
     proj.cuts.forEach(function (c) { c.objects.forEach(function (o) { if (o.type === 'actor' && !DATA.actorModels[o.model]) o.model = 'man'; }); }); // 삭제된 모델(어린아이·노인) 정리
-    cut = proj.cuts.filter(function (c) { return c.id === proj.active && !c.deleted; })[0] || liveCuts()[0];
+    // 프로젝트가 없던 예전 데이터: 모든 컷을 '내 프로젝트'로
+    proj.projects = proj.projects || [];
+    proj.cuts.forEach(function (c) { if (!c.pid || !projOf(c.pid)) c.pid = defaultPid(); });
+    cut = proj.cuts.filter(function (c) { return c.id === proj.active && !c.deleted; })[0];
+    if (!cut) { proj.curPid = proj.curPid || defaultPid(); cut = liveCuts()[0] || proj.cuts.filter(function (c) { return !c.deleted; })[0]; }
+    if (!cut) { cut = defaultCut(1, 1); cut.pid = defaultPid(); proj.cuts.push(cut); }
+    proj.curPid = cut.pid; proj.active = cut.id;
     if (hotData && hotData.view) ui.view = hotData.view;
     sol = SOL.solve(cut);
     PL.init($('plan'), { cut: function () { return cut; }, sol: function () { return sol; }, sel: function () { return selId; },
@@ -967,19 +1140,21 @@ var APP = (function () {
     document.querySelectorAll('#viewSeg button').forEach(function (b) { b.addEventListener('click', function () { setView(b.dataset.v); }); });
     $('add').addEventListener('click', function (e) { var b = e.target.closest('button'); if (b && b.dataset.add) addObj(b.dataset.add); });
     $('undo').addEventListener('click', undo); $('redo').addEventListener('click', redo);
-    $('cutBtn').addEventListener('click', openCuts); $('logBtn').addEventListener('click', openLogs); $('boardBtn').addEventListener('click', openBoard); $('menuBtn').addEventListener('click', openMenu);
+    $('cutBtn').addEventListener('click', function () { showHome('cuts'); }); bindHome(); $('logBtn').addEventListener('click', openLogs); $('boardBtn').addEventListener('click', openBoard); $('menuBtn').addEventListener('click', openMenu);
     $('mClose').addEventListener('click', closeModal);
     $('modal').addEventListener('click', function (e) { if (e.target === this) closeModal(); });
     $('zIn').addEventListener('click', function () { PL.zoom(1.25); }); $('zOut').addEventListener('click', function () { PL.zoom(0.8); }); $('zFit').addEventListener('click', function () { PL.refit(); });
     addEventListener('resize', function () { if (openSec != null) placePop(); });
     addEventListener('keydown', function (e) {
       if (e.target.closest && e.target.closest('input,textarea,select')) return;
+      if (!$('home').hidden && e.key !== 'Escape') return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
-      if (e.key === 'Escape') { if (!$('modal').hidden) closeModal(); else if (openSec != null) { openSec = null; renderPanel(); } else { selId = null; roomMode = false; renderPanel(); PL.draw(); } }
+      if (e.key === 'Escape') { if (!$('modal').hidden) closeModal(); else if (!$('home').hidden) hideHome(); else if (openSec != null) { openSec = null; renderPanel(); } else { selId = null; roomMode = false; renderPanel(); PL.draw(); } }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selId && ui.view === 'plan') { e.preventDefault(); delObj(selId); }
     });
     var hot = window.claude && window.claude.hot; if (hot && hot.snapshot) hot.snapshot(function () { return { view: ui.view }; });
     refreshHeader(); renderPanel(); setView(ui.view); recompute(true);
+    if (!(hotData && hotData.view)) showHome();
     cloudInit();
   }
   function change() {}
