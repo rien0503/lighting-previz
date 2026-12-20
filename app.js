@@ -929,7 +929,7 @@ var APP = (function () {
       body.addEventListener('click', async function (e) {
         var b = e.target.closest('button'); if (!b) return;
         if (b.dataset.m === 'png') { if (ui.view !== 'plan') setView('plan'); PL.draw(); var d = PL.png(); await download(cutTitle(cut) + ' 도면.png', dataURLBlob(d)); }
-        if (b.dataset.m === 'json') { var out = clone(proj); await download('조명 프리비즈 ' + todayStr() + '.json', JSON.stringify(out)); }
+        if (b.dataset.m === 'json') { var out = clone(proj); await download('Lighting Studio ' + todayStr() + '.json', JSON.stringify(out)); }
         if (b.dataset.m === 'lens') openLenses();
       });
       $('impFile').addEventListener('change', function () {

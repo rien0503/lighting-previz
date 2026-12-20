@@ -1,0 +1,16 @@
+{
+  "name": "Lighting Studio",
+  "short_name": "Lighting Studio",
+  "description": "촬영 조명 프리비즈 + 콘티: 2D 도면과 3D 카메라 화면으로 조명을 미리 세워 보는 앱",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0d0e10",
+  "theme_color": "#15171a",
+  "lang": "ko",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
